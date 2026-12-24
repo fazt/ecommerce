@@ -28,6 +28,14 @@ async function getOrCreateCart(userId: string) {
   return prisma.cart.create({ data: { userId } });
 }
 
+/**
+ * Item changes only write CartItem rows, so Prisma's @updatedAt on Cart never
+ * moves. Touch it explicitly: the abandoned-cart cleanup relies on it.
+ */
+async function touchCart(cartId: string) {
+  await prisma.cart.update({ where: { id: cartId }, data: { updatedAt: new Date() } });
+}
+
 export async function getCart(userId: string): Promise<CartView> {
   const cart = await getOrCreateCart(userId);
   const items = await prisma.cartItem.findMany({
@@ -90,6 +98,7 @@ export async function addCartItem(userId: string, productId: string, quantity: n
     update: { quantity: { increment: quantity } },
     create: { cartId: cart.id, productId, quantity },
   });
+  await touchCart(cart.id);
   return getCart(userId);
 }
 
@@ -106,6 +115,7 @@ export async function setCartItemQuantity(userId: string, itemId: string, quanti
     if (item.product.stock < quantity) throw new ValidationError('Not enough stock');
     await prisma.cartItem.update({ where: { id: itemId }, data: { quantity } });
   }
+  await touchCart(item.cartId);
   return getCart(userId);
 }
 
@@ -113,6 +123,7 @@ export async function removeCartItem(userId: string, itemId: string) {
   const item = await prisma.cartItem.findUnique({ where: { id: itemId }, include: { cart: true } });
   if (!item || item.cart.userId !== userId) throw new NotFoundError('Cart item');
   await prisma.cartItem.delete({ where: { id: itemId } });
+  await touchCart(item.cartId);
   return getCart(userId);
 }
 
@@ -135,6 +146,7 @@ export async function mergeCart(userId: string, items: Array<{ productId: string
       create: { cartId: cart.id, productId: item.productId, quantity: Math.min(item.quantity, product.stock) },
     });
   }
+  if (items.length > 0) await touchCart(cart.id);
   return getCart(userId);
 }
 

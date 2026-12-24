@@ -51,6 +51,19 @@ skipIfNoDb('cart service', () => {
     expect(totals.totals.discountCents).toBe(500);
   });
 
+  it('refreshes cart.updatedAt when items change (abandoned-cart cleanup relies on it)', async () => {
+    const user = await makeUser(prisma);
+    const product = await makeProduct(prisma, { stock: 10, priceCents: 1000 });
+    await addCartItem(user.id, product.id, 1);
+    const stale = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000);
+    await prisma.cart.update({ where: { userId: user.id }, data: { updatedAt: stale } });
+
+    await addCartItem(user.id, product.id, 1);
+
+    const cart = await prisma.cart.findUniqueOrThrow({ where: { userId: user.id } });
+    expect(cart.updatedAt.getTime()).toBeGreaterThan(stale.getTime() + 24 * 60 * 60 * 1000);
+  });
+
   it('removes a cart item', async () => {
     const user = await makeUser(prisma);
     const product = await makeProduct(prisma, { stock: 5, priceCents: 1000 });

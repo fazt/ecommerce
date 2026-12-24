@@ -3,7 +3,8 @@
  * the `x-cron-secret` header (or `Authorization: Bearer <secret>`).
  *
  *  - PENDING orders older than 24h → CANCELED
- *  - Orphaned CartItem rows (cart deleted but items kept) → removed
+ *  - Abandoned carts (no activity for CART_ABANDONED_DAYS, default 30) → removed
+ *    with their items (onDelete: Cascade)
  *  - StripeEvent rows older than 90d → removed
  */
 
@@ -21,17 +22,18 @@ export const POST = withErrors(async ({ req }) => {
   }
 
   const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const abandonedDays = Number(process.env.CART_ABANDONED_DAYS) || 30;
+  const abandonedBefore = new Date(Date.now() - abandonedDays * 24 * 60 * 60 * 1000);
   const ninetyDaysAgo = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
 
-  const [canceled, orphanDeleted, stripeEventsDeleted] = await prisma.$transaction([
+  const [canceled, abandonedCarts, stripeEventsDeleted] = await prisma.$transaction([
     prisma.order.updateMany({
       where: { status: 'PENDING', createdAt: { lt: oneDayAgo } },
       data: { status: 'CANCELED' },
     }),
-    // Orphan cart items have a cart that was deleted but the items kept —
-    // shouldn't happen with cascade but defensive cleanup is cheap.
-    prisma.cartItem.deleteMany({
-      where: { id: { in: [] } },
+    // Cart.updatedAt is touched on every item change (see services/cart.ts).
+    prisma.cart.deleteMany({
+      where: { updatedAt: { lt: abandonedBefore } },
     }),
     prisma.stripeEvent.deleteMany({
       where: { processedAt: { lt: ninetyDaysAgo } },
@@ -42,10 +44,20 @@ export const POST = withErrors(async ({ req }) => {
     action: 'cron.cleanup',
     entity: 'System',
     entityId: 'cleanup',
-    changes: { canceled: canceled.count, orphans: orphanDeleted.count, stripeEvents: stripeEventsDeleted.count },
+    changes: {
+      canceled: canceled.count,
+      abandonedCarts: abandonedCarts.count,
+      abandonedDays,
+      stripeEvents: stripeEventsDeleted.count,
+    },
   });
 
-  return jsonOk({ ok: true, canceled: canceled.count, orphans: orphanDeleted.count, stripeEvents: stripeEventsDeleted.count });
+  return jsonOk({
+    ok: true,
+    canceled: canceled.count,
+    abandonedCarts: abandonedCarts.count,
+    stripeEvents: stripeEventsDeleted.count,
+  });
 });
 
 export const runtime = 'nodejs';
